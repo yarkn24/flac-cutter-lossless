@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><title>FLAC Kırpıcı</title>
+<style>
+body{font:14px -apple-system,sans-serif;background:#1c1d21;color:#ddd;margin:24px}
+#drop{border:2px dashed #555;padding:18px;text-align:center;border-radius:8px;cursor:pointer}
+#drop.on{border-color:#6af}
+canvas{width:100%;height:220px;background:#111;border-radius:6px;display:block;margin:14px 0 6px;cursor:crosshair}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}
+select,input[type=number]{width:110px;background:#111;color:#fff;border:1px solid #444;padding:5px;border-radius:4px;font:14px monospace}
+button{background:#2d3a52;color:#fff;border:0;padding:7px 11px;border-radius:5px;cursor:pointer}
+button:hover{background:#3d4f70} button.go{background:#2a7a3a} button:disabled{opacity:.4}
+.mono{font-family:monospace} small{color:#888}
+</style></head><body>
+<h2>FLAC Kırpıcı <small>(kayıpsız, örnek hassasiyetinde)</small></h2>
+<div id="drop">FLAC dosyasını buraya sürükle ya da tıkla<input id="file" type="file" accept=".flac,audio/flac" hidden></div>
+<div id="info" class="mono" style="margin-top:8px"></div>
+<canvas id="cv"></canvas>
+<div class="mono" id="view"></div>
+<div class="row">
+ Başlangıç <input id="s" type="number" step="0.001" min="0"> sn
+ <button data-n="s,-0.01">-10ms</button><button data-n="s,0.01">+10ms</button>
+ &nbsp; Bitiş <input id="e" type="number" step="0.001" min="0"> sn
+ <button data-n="e,-0.01">-10ms</button><button data-n="e,0.01">+10ms</button>
+ &nbsp; Süre: <span id="d" class="mono"></span>
+</div>
+<div class="row">
+ Fade in <input id="fi" type="number" step="0.1" min="0" value="0"> sn
+ &nbsp; Fade out <input id="fo" type="number" step="0.1" min="0" value="0"> sn
+ &nbsp; Eğri <select id="curve"><option value="qsin">Yumuşak (çeyrek sinüs)</option><option value="tri">Doğrusal</option><option value="log">Logaritmik</option><option value="exp">Üstel</option></select>
+ <small>0 = fade yok; fade bölgesi dışındaki örnekler birebir korunur</small>
+</div>
+<div class="row">
+ <button id="play">▶ Seçimi çal (Space)</button><button id="pc">▶ İmleçten çal (Enter)</button><button id="stop">■ Dur</button>
+ <button id="setS">İmleç → Başlangıç</button><button id="setE">İmleç → Bitiş</button>
+ <button id="zsel">Seçime yakınlaş</button><button id="zall">Tümünü göster</button>
+ <button id="cut" class="go">✂ Kırp ve indir (.flac)</button> <span id="msg"></span>
+</div>
+<small>Beyaz imleç çizgisini ya da alttaki zaman şeridini sürükle: sesi duyarak gez (scrub) · Sürükle: seçim · Kenarları tut: seçimi ayarla · Tıkla: imleç · Tekerlek: yakınlaş · Shift+tekerlek / yatay kaydırma: kaydır</small>
+<script>
+const $=id=>document.getElementById(id), cv=$('cv'), g=cv.getContext('2d');
+let file, buf, data, sr, dur=0, v0=0, v1=0, S=0, E=0, cursor=0, ac, src, playStart=0, playOff=0, drag=null;
+const fmt=t=>{const m=Math.floor(t/60), s=t-m*60; return m+':'+s.toFixed(3).padStart(6,'0')};
+$('drop').onclick=()=>$('file').click();
+$('file').onchange=e=>load(e.target.files[0]);
+['dragover','dragleave','drop'].forEach(k=>$('drop').addEventListener(k,e=>{e.preventDefault();$('drop').classList.toggle('on',k==='dragover');if(k==='drop')load(e.dataTransfer.files[0])}));
+async function load(f){
+  if(!f) return; file=f; $('info').textContent='Yükleniyor...';
+  ac=ac||new AudioContext();
+  buf=await ac.decodeAudioData(await f.arrayBuffer());
+  data=buf.getChannelData(0); sr=buf.sampleRate; dur=buf.duration;
+  v0=0; v1=dur; S=0; E=dur; cursor=0;
+  $('info').textContent=`${f.name} · ${fmt(dur)} · ${buf.numberOfChannels} kanal · ${(f.size/1048576).toFixed(1)} MB`;
+  sync(); draw();
+}
+const X=t=>(t-v0)/(v1-v0)*cv.width, T=x=>Math.min(dur,Math.max(0,v0+x/cv.width*(v1-v0)));
+function draw(){
+  const W=cv.width=cv.clientWidth*devicePixelRatio, H=cv.height=cv.clientHeight*devicePixelRatio;
+  g.clearRect(0,0,W,H); if(!buf) return;
+  g.fillStyle='rgba(100,170,255,.18)'; g.fillRect(X(S),0,X(E)-X(S),H);
+  const a=v0*sr, spp=(v1-v0)*sr/W; g.fillStyle='#6af';
+  for(let x=0;x<W;x++){
+    let i=Math.floor(a+x*spp), j=Math.max(i+1,Math.floor(a+(x+1)*spp)), mn=1, mx=-1;
+    for(let k=i;k<j&&k<data.length;k++){const y=data[k]; if(y<mn)mn=y; if(y>mx)mx=y}
+    if(mx>=mn) g.fillRect(x,(1-mx)*H/2,1,Math.max(1,(mx-mn)*H/2));
+  }
+  g.fillStyle='#3c6'; g.fillRect(X(S)-1,0,2,H); g.fillStyle='#e55'; g.fillRect(X(E)-1,0,2,H);
+  g.fillStyle='#fff'; g.fillRect(X(cursor),0,1,H);
+  const fi=+$('fi').value||0, fo=+$('fo').value||0; g.strokeStyle='#fc4'; g.lineWidth=2*devicePixelRatio; g.beginPath();
+  g.moveTo(X(S),H); g.lineTo(X(S+fi),2); g.lineTo(X(E-fo),2); g.lineTo(X(E),H); g.stroke();
+  const span=v1-v0, steps=[.001,.005,.01,.05,.1,.5,1,5,10,30,60]; let st=steps.find(s=>span/s<=12)||120;
+  g.fillStyle='#999'; g.font=`${11*devicePixelRatio}px monospace`;
+  for(let t=Math.ceil(v0/st)*st;t<=v1;t+=st){g.fillRect(X(t),H-8,1,8); g.fillText(fmt(t),X(t)+3,H-10)}
+  $('view').textContent=`Görünüm: ${fmt(v0)} ile ${fmt(v1)} arası   İmleç: ${fmt(cursor)}`;
+}
+function sync(){ $('s').value=S.toFixed(3); $('e').value=E.toFixed(3); $('d').textContent=fmt(E-S) }
+function setSel(a,b){ S=Math.max(0,Math.min(a,b)); E=Math.min(dur,Math.max(a,b)); sync(); draw() }
+const px=e=>(e.offsetX)*devicePixelRatio;
+cv.onmousedown=e=>{ if(!buf) return; const x=px(e), t=T(x);
+  stop();
+  if(Math.abs(x-X(cursor))<8||e.offsetY>cv.clientHeight-26){ drag='c'; cursor=t; scrub(t); draw() }
+  else if(Math.abs(x-X(S))<8) drag='s'; else if(Math.abs(x-X(E))<8) drag='e'; else drag={from:t,x}; };
+cv.onmousemove=e=>{ if(!drag) return; const t=T(px(e));
+  if(drag==='c'){ cursor=t; scrub(t); draw() }
+  else if(drag==='s') setSel(Math.min(t,E),E); else if(drag==='e') setSel(S,Math.max(t,S));
+  else if(Math.abs(px(e)-drag.x)>3) setSel(drag.from,t); };
+onmouseup=e=>{ if(drag&&typeof drag==='object'&&e.target===cv&&Math.abs(px(e)-drag.x)<=3){cursor=drag.from; draw()} drag=null };
+cv.onwheel=e=>{ if(!buf) return; e.preventDefault(); const span=v1-v0;
+  if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY)){ const d=(e.deltaX||e.deltaY)/cv.clientWidth*span; pan(d) }
+  else { const t=T(px(e)), k=Math.exp(e.deltaY*0.002), ns=Math.min(dur,Math.max(0.005,span*k));
+    v0=t-(t-v0)/span*ns; v1=v0+ns; pan(0) } };
+function pan(d){ const span=v1-v0; v0=Math.max(0,Math.min(dur-span,v0+d)); v1=v0+span; draw() }
+$('fi').oninput=$('fo').oninput=draw; $('s').onchange=()=>setSel(+$('s').value,E); $('e').onchange=()=>setSel(S,+$('e').value);
+document.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{const [w,d]=b.dataset.n.split(','); w==='s'?setSel(Math.min(S+ +d,E),E):setSel(S,Math.max(E+ +d,S))});
+$('setS').onclick=()=>setSel(Math.min(cursor,E),E); $('setE').onclick=()=>setSel(S,Math.max(cursor,S));
+$('zall').onclick=()=>{v0=0;v1=dur;draw()};
+$('zsel').onclick=()=>{const p=(E-S)*0.05; v0=Math.max(0,S-p); v1=Math.min(dur,E+p); draw()};
+let lastScrub=0, scrubSrc;
+function scrub(t){ const now=performance.now(); if(now-lastScrub<45) return; lastScrub=now;
+  if(scrubSrc) try{scrubSrc.stop()}catch(_){}
+  scrubSrc=ac.createBufferSource(); scrubSrc.buffer=buf; scrubSrc.connect(ac.destination); scrubSrc.start(0,t,0.08) }
+function playFrom(t){ if(!buf) return; stop(); src=ac.createBufferSource(); src.buffer=buf; src.connect(ac.destination);
+  src.start(0,t); playStart=ac.currentTime; playOff=t; src.onended=()=>src=null; tick() }
+function stop(){ if(src){src.onended=null; src.stop(); src=null} }
+function play(){ if(!buf) return; stop(); src=ac.createBufferSource(); src.buffer=buf;
+  const gn=ac.createGain(), now=ac.currentTime, L=E-S, fi=Math.min(+$('fi').value||0,L), fo=Math.min(+$('fo').value||0,L-fi);
+  if(fi){gn.gain.setValueAtTime(0,now); gn.gain.linearRampToValueAtTime(1,now+fi)}
+  if(fo){gn.gain.setValueAtTime(1,now+L-fo); gn.gain.linearRampToValueAtTime(0,now+L)}
+  src.connect(gn).connect(ac.destination);
+  src.start(0,S,E-S); playStart=ac.currentTime; playOff=S; src.onended=()=>src=null; tick() }
+function tick(){ if(!src) return; cursor=playOff+ac.currentTime-playStart; draw(); requestAnimationFrame(tick) }
+$('play').onclick=play; $('pc').onclick=()=>playFrom(cursor); $('stop').onclick=stop;
+onkeydown=e=>{ if(e.code==='Space'&&e.target.tagName!=='INPUT'){e.preventDefault(); src?stop():play()}
+  if(e.key==='Enter'&&e.target.tagName!=='INPUT'){e.preventDefault(); src?stop():playFrom(cursor)} };
+onresize=draw;
+$('cut').onclick=async()=>{
+  if(!file) return; $('cut').disabled=true; $('msg').textContent='Kırpılıyor...';
+  try{
+    const r=await fetch(`/cut?start=${S}&end=${E}&fi=${+$('fi').value||0}&fo=${+$('fo').value||0}&curve=${$('curve').value}&name=${encodeURIComponent(file.name)}`,{method:'POST',body:file});
+    if(!r.ok) throw new Error(await r.text());
+    const blob=await r.blob(), a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download=decodeURIComponent((r.headers.get('Content-Disposition')||'').split("''")[1]||'cut.flac');
+    a.click(); $('msg').textContent='İndirildi ✓';
+  }catch(err){ $('msg').textContent='Hata: '+err.message }
+  $('cut').disabled=false;
+};
+</script></body></html>
